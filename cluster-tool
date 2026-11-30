@@ -1417,10 +1417,11 @@ HEAL_API_OBJECTS = (
     ("daemonset", "openshift-multus", "multus-additional-cni-plugins"),
     ("configmap", "openshift-ovn-kubernetes", "ovnkube-config"),
 )
+LIVE_ETCD_ENDPOINTS = ("openshift-etcd", "etcd-endpoints")
 HEAL_IDENTITY_CONFIGMAPS = (
     ("kube-system", "cluster-config-v1"),
     ("openshift-etcd", "cluster-config-v1"),
-    ("openshift-etcd", "etcd-endpoints"),
+    LIVE_ETCD_ENDPOINTS,
     ("openshift-kube-apiserver", "config"),
     ("openshift-apiserver", "config"),
     ("openshift-console", "console-config"),
@@ -2561,6 +2562,47 @@ def rewrite_configmap(raw, pairs):
             data[key] = apply_identity_preserving_pems(value, pairs)
     doc["data"] = data
     return json.dumps(doc)
+
+
+def _rewrite_compact_etcd_endpoints(clone_oc, nodes, pairs, work):
+    """Verify the live etcd endpoint map before restarting its API consumers."""
+    namespace, name = LIVE_ETCD_ENDPOINTS
+    get = f"{clone_oc} get cm {name} -n {namespace} --ignore-not-found -o json"
+    dest = f"{work}/cm-{namespace}-{name}.json"
+    expected = {node["ip"] for node in nodes}
+    attempts = 5
+    replace_error = ""
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(10)
+        raw = env.run(get, check=False)
+        if raw.returncode != 0:
+            detail = "read failed: " + (raw.stderr.strip() or f"exit {raw.returncode}")
+            continue
+        if not raw.stdout.strip():
+            detail = "ConfigMap not found"
+            continue
+        try:
+            current = json.loads(raw.stdout).get("data") or {}
+        except json.JSONDecodeError:
+            detail = "ConfigMap read returned invalid JSON"
+            continue
+        if set(current.values()) == expected:
+            _clone_log(work, "etcd-endpoints verified on clone addresses")
+            return
+        detail = "read-back did not contain the clone etcd addresses"
+        # Leave the last attempt for read-back, including after a successful replace.
+        if attempt == attempts - 1:
+            break
+        updated = rewrite_configmap(raw.stdout, pairs)
+        if set(json.loads(updated)["data"].values()) != expected:
+            continue
+        env.write_file(dest, updated)
+        result = env.run(f"{clone_oc} replace -f {shlex.quote(dest)}", check=False)
+        replace_error = (result.stderr.strip() or f"exit {result.returncode}") if result.returncode else ""
+    if replace_error:
+        detail += f". Last replace failed: {replace_error}"
+    sys.exit(f"Could not verify {namespace}/{name}: {detail}. Log: {work}/clone.log")
 
 
 def rewrite_deployment(raw, pairs):
@@ -4950,6 +4992,8 @@ def _apply_compact_identity_phase(ctx, clone_oc):
 
         def rewrite_cm(item):
             namespace, name = item
+            if (namespace, name) == LIVE_ETCD_ENDPOINTS:
+                return
             raw = env.run(
                 f"{clone_oc} get cm {shlex.quote(name)} -n {shlex.quote(namespace)} -o json",
                 check=False)
@@ -4961,6 +5005,7 @@ def _apply_compact_identity_phase(ctx, clone_oc):
             env.run(f"{clone_oc} replace -f {shlex.quote(dest)}", check=False)
 
         _in_parallel(compact_identity_configmaps(clone_oc), rewrite_cm)
+        _rewrite_compact_etcd_endpoints(clone_oc, nodes, pairs, work)
         _clone_log(work, "point aggregated apiservers at the clone etcd")
         for namespace, name in HEAL_ETCD_DEPLOYMENTS:
             raw = env.run(
