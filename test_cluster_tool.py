@@ -2045,6 +2045,56 @@ class TestCompactIdentity(unittest.TestCase):
             "api-int.test-infra-cluster-aabbccdd.redhat.com"))
 
 
+class TestCompactEtcdEndpoints(unittest.TestCase):
+    def setUp(self):
+        self.nodes = [{"ip": f"192.168.200.{i}"} for i in (81, 82, 83)]
+        self.pairs = [(node["ip"].replace(".200.", ".124."), node["ip"]) for node in self.nodes]
+        self.stale = self.response(stdout=json.dumps({
+            "data": {f"abcd{i}": old for i, (old, _) in enumerate(self.pairs)},
+        }))
+        self.current = self.response(stdout=ct.rewrite_configmap(self.stale.stdout, self.pairs))
+
+    @staticmethod
+    def response(code=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess([], code, stdout, stderr)
+
+    def rewrite(self, *responses):
+        env = MagicMock()
+        env.run.side_effect = responses
+        with patch.object(ct, "env", env), patch.object(ct, "_clone_log"), patch.object(ct.time, "sleep"):
+            ct._rewrite_compact_etcd_endpoints("oc", self.nodes, self.pairs, "/work")
+        return env
+
+    def test_retries_read_and_replace_errors_then_verifies_read_back(self):
+        env = self.rewrite(
+            self.response(1, stderr="request timed out"),
+            self.stale, self.response(1, stderr="conflict"),
+            self.stale, self.response(), self.current,
+        )
+        self.assertEqual(env.run.call_count, 6)
+        self.assertIn("get cm etcd-endpoints", env.run.call_args.args[0])
+        self.assertEqual(env.write_file.call_count, 2)
+        self.assertEqual(json.loads(env.write_file.call_args.args[1]),
+                         json.loads(self.current.stdout))
+
+    def test_already_current_endpoints_are_not_replaced(self):
+        self.rewrite(self.current).write_file.assert_not_called()
+
+    def test_replace_success_alone_does_not_pass_verification(self):
+        with self.assertRaisesRegex(SystemExit, "read-back did not contain the clone etcd addresses"):
+            self.rewrite(*([self.stale, self.response()] * 4), self.stale)
+
+    def test_reports_last_replace_error_if_endpoints_stay_stale(self):
+        with self.assertRaisesRegex(SystemExit, "Last replace failed: conflict"):
+            self.rewrite(*([self.stale, self.response(1, stderr="conflict")] * 4), self.stale)
+
+    def test_missing_and_unreadable_maps_are_distinguished(self):
+        for response, detail in ((self.response(), "ConfigMap not found"),
+                                 (self.response(1, stderr="API unavailable"), "read failed: API unavailable")):
+            with self.subTest(detail=detail), self.assertRaisesRegex(SystemExit, detail):
+                self.rewrite(*([response] * 5))
+
+
 class TestCompactCertificates(unittest.TestCase):
     def test_compact_api_certificate_recovery_orders_install_before_refresh(self):
         calls = []
