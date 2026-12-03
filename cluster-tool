@@ -727,7 +727,7 @@ def gen_primary_network_xml(clone_id, subnet, mac):
           </dns>
           <ip family='ipv4' address='192.168.{subnet}.1' prefix='24'>
             <dhcp>
-              <range start='192.168.{subnet}.128' end='192.168.{subnet}.254'/>
+              <range start='192.168.{subnet}.128' end='192.168.{subnet}.239'/>
               <host mac='{mac}' name='test-infra-cluster-{clone_id}-master-0' ip='{ip}'/>
             </dhcp>
           </ip>
