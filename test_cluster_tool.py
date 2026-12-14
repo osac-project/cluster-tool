@@ -5756,6 +5756,13 @@ class TestPullSecretInjection(unittest.TestCase):
                 "pull secret must be set after API health check")
             self.assertLess(set_idx, co_idx,
                 "pull secret must be set before operator check")
+            remote_cmd = shlex.split(oc_set_cmds[0])[-1]
+            self.assertIn("mktemp /tmp/cluster-tool-pull-secret.XXXXXX", remote_cmd)
+            self.assertIn("trap 'rm -f \"$ps_file\"' EXIT", remote_cmd)
+            self.assertIn('--from-file=.dockerconfigjson="$ps_file"', remote_cmd)
+            self.assertNotIn("/tmp/ps.json", remote_cmd)
+            ps_b64 = base64.b64encode(Path(ps_path).read_bytes()).decode()
+            self.assertIn(f"printf '%s' {shlex.quote(ps_b64)}", remote_cmd)
         finally:
             os.unlink(ps_path)
             ct.KUBECONFIG_DIR.joinpath("aabbccdd.kubeconfig").unlink(missing_ok=True)
