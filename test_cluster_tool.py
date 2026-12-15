@@ -755,6 +755,7 @@ class TestTemplates(unittest.TestCase):
         self.assertIn("test-infra-secondary-network-a1b2c3d4", xml)
         self.assertIn("67108864", xml)
         self.assertIn("sda", xml)
+        self.assertIn(f"<serial>{ct.DISK_SERIAL_OS}</serial>", xml)
 
     def test_vm_xml_multi_disk(self):
         xml = ct.gen_vm_xml("a1b2c3d4", ["/path/disk-0.qcow2", "/path/disk-1.qcow2"],
@@ -765,6 +766,12 @@ class TestTemplates(unittest.TestCase):
         self.assertIn("sdb", xml)
         self.assertIn("33554432", xml)
         self.assertIn("8</vcpu>", xml)
+        self.assertIn(f"<serial>{ct.DISK_SERIAL_OS}</serial>", xml)
+        self.assertIn(f"<serial>{ct.DISK_SERIAL_LVMS}</serial>", xml)
+        # OS serial must stay on the first disk block; LVMS on the second.
+        os_pos = xml.index(f"<serial>{ct.DISK_SERIAL_OS}</serial>")
+        lvms_pos = xml.index(f"<serial>{ct.DISK_SERIAL_LVMS}</serial>")
+        self.assertLess(os_pos, lvms_pos)
 
     def test_vm_xml_custom_machine_and_emulator(self):
         xml = ct.gen_vm_xml(

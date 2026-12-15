@@ -6801,6 +6801,23 @@ def gen_compact_network_xml(clone_id, subnet, nodes):
         </network>""")
 
 
+# Stable libvirt disk serials so guests can select storage by /dev/disk/by-id/
+# instead of unstable drive letters (sda/sdb). Index 0 is always the OS disk;
+# every later overlay is LVMS/data. Keep serials short: virtio serials are
+# limited and these strings must appear literally in by-id paths.
+DISK_SERIAL_OS = "osac-root"
+DISK_SERIAL_LVMS = "osac-lvms-data"
+
+
+def disk_serial_for_index(index):
+    """Return the stable serial for overlay disk index (0 = OS, 1+ = LVMS)."""
+    if index <= 0:
+        return DISK_SERIAL_OS
+    if index == 1:
+        return DISK_SERIAL_LVMS
+    return f"{DISK_SERIAL_LVMS}-{index}"
+
+
 def _gen_domain_xml(name, overlay_disks, disk_bus, interfaces,
                     memory_kib, vcpus, machine_type, emulator):
     """Render the VM shape shared by single-node and compact clones."""
@@ -6810,11 +6827,15 @@ def _gen_domain_xml(name, overlay_disks, disk_bus, interfaces,
     disk_xml = ""
     for index, overlay in enumerate(overlay_disks):
         device = f"{device_prefix}{chr(97 + index)}"
+        serial = disk_serial_for_index(index)
+        # <serial> becomes the guest /dev/disk/by-id/... identity. Linux may
+        # still rename sda/sdb; CI must select the LVMS disk by that by-id path.
         disk_xml += (
             f"\n            <disk type='file' device='disk'>"
             f"\n              <driver name='qemu' type='qcow2'/>"
             f"\n              <source file='{overlay}'/>"
             f"\n              <target dev='{device}' bus='{disk_bus}'/>"
+            f"\n              <serial>{serial}</serial>"
             f"\n            </disk>")
     interface_xml = ""
     for mac, network in interfaces:
