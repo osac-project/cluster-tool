@@ -8116,7 +8116,10 @@ def _setup_server(*, data_path=None):
     r = env.run("grep -q 'default_backend api-' /etc/haproxy/haproxy.cfg 2>/dev/null", check=False)
     if r.returncode != 0:
         env.write_file("/etc/haproxy/haproxy.cfg", HAPROXY_BASE_CONFIG)
-    env.run("setsebool -P haproxy_connect_any 1")
+    # A missing/disabled SELinux policy tool must not abort the rest of
+    # server setup; haproxy's connect_any boolean is irrelevant on hosts
+    # without SELinux policy enforcement.
+    env.run("setsebool -P haproxy_connect_any 1 || true")
     env.run("if systemctl is-active firewalld &>/dev/null; then "
             "firewall-cmd --permanent --add-port=6443/tcp --add-port=443/tcp --add-port=80/tcp && "
             "firewall-cmd --permanent --zone=libvirt --add-port=6443/tcp --add-port=443/tcp --add-port=80/tcp && "
